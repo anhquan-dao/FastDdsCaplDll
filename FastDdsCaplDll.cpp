@@ -43,6 +43,37 @@ int32_t CAPLEXPORT CAPLPASCAL FastDdsSelectTopic(uint32_t length,
                           error) ? 0 : -2;
 }
 
+int32_t CAPLEXPORT CAPLPASCAL FastDdsAddTopic(uint32_t length,
+                                               const uint8_t* topic) {
+  if (!topic || !length || length > 1024) return -1;
+  std::lock_guard<std::mutex> lock(mutex);
+  std::string error;
+  return bridge.add_topic(std::string(reinterpret_cast<const char*>(topic), length),
+                          error) ? 0 : -2;
+}
+
+int32_t CAPLEXPORT CAPLPASCAL FastDdsRemoveTopic(uint32_t length,
+                                                  const uint8_t* topic) {
+  if (!topic || !length || length > 1024) return -1;
+  std::lock_guard<std::mutex> lock(mutex);
+  const std::string name(reinterpret_cast<const char*>(topic), length);
+  if (pending.find("\"topic\":\"" + name + "\"") != std::string::npos)
+    pending.clear();
+  return bridge.remove_topic(name) ? 0 : -2;
+}
+
+int32_t CAPLEXPORT CAPLPASCAL FastDdsSubscriptionCount() {
+  std::lock_guard<std::mutex> lock(mutex);
+  return static_cast<int32_t>(bridge.subscription_count());
+}
+
+int32_t CAPLEXPORT CAPLPASCAL FastDdsDiscardRecord() {
+  std::lock_guard<std::mutex> lock(mutex);
+  if (pending.empty()) return 0;
+  pending.clear();
+  return 1;
+}
+
 void CAPLEXPORT CAPLPASCAL FastDdsUnsubscribe() {
   std::lock_guard<std::mutex> lock(mutex);
   bridge.unsubscribe();
@@ -182,6 +213,10 @@ CAPL_DLL_INFO4 g_table[] = {
   {CDLL_VERSION_NAME, (CAPL_FARCALL)CDLL_VERSION, "", "", CAPL_DLL_CDECL, 0xabcd, CDLL_EXPORT},
   {"FastDdsStart", (CAPL_FARCALL)FastDdsStart, "Fast DDS", "Start DDS domain", 'L', 1, "L", "", {"domain"}},
   {"FastDdsSelectTopic", (CAPL_FARCALL)FastDdsSelectTopic, "Fast DDS", "Select DDS topic", 'L', 2, "DB", "\000\001", {"length", "topic"}},
+  {"FastDdsAddTopic", (CAPL_FARCALL)FastDdsAddTopic, "Fast DDS", "Add monitored DDS topic", 'L', 2, "DB", "\000\001", {"length", "topic"}},
+  {"FastDdsRemoveTopic", (CAPL_FARCALL)FastDdsRemoveTopic, "Fast DDS", "Remove monitored DDS topic", 'L', 2, "DB", "\000\001", {"length", "topic"}},
+  {"FastDdsSubscriptionCount", (CAPL_FARCALL)FastDdsSubscriptionCount, "Fast DDS", "Count monitored DDS topics", 'L', 0, "", "", {""}},
+  {"FastDdsDiscardRecord", (CAPL_FARCALL)FastDdsDiscardRecord, "Fast DDS", "Discard oversized pending record", 'L', 0, "", "", {""}},
   {"FastDdsUnsubscribe", (CAPL_FARCALL)FastDdsUnsubscribe, "Fast DDS", "Close current reader", 'V', 0, "", "", {""}},
   {"FastDdsStop", (CAPL_FARCALL)FastDdsStop, "Fast DDS", "Stop DDS", 'V', 0, "", "", {""}},
   {"FastDdsNextRecord", (CAPL_FARCALL)FastDdsNextRecord, "Fast DDS", "Copy complete JSON record", 'L', 2, "DB", "\000\001", {"capacity", "output"}},

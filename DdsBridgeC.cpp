@@ -27,6 +27,21 @@ int DdsBridgeSubscribe(DdsBridgeHandle handle, const char* topic_utf8) {
   std::string error;
   return state->bridge.subscribe(topic_utf8, error) ? 0 : -2;
 }
+int DdsBridgeAddTopic(DdsBridgeHandle handle, const char* topic_utf8) {
+  if (!handle || !topic_utf8) return -1;
+  std::string error;
+  return static_cast<Handle*>(handle)->bridge.add_topic(topic_utf8, error) ? 0 : -2;
+}
+int DdsBridgeRemoveTopic(DdsBridgeHandle handle, const char* topic_utf8) {
+  if (!handle || !topic_utf8) return -1;
+  auto* state = static_cast<Handle*>(handle);
+  if (state->pending.find(std::string("\"topic\":\"") + topic_utf8 + "\"") != std::string::npos)
+    state->pending.clear();
+  return state->bridge.remove_topic(topic_utf8) ? 0 : -2;
+}
+uint32_t DdsBridgeSubscriptionCount(DdsBridgeHandle handle) {
+  return handle ? static_cast<Handle*>(handle)->bridge.subscription_count() : 0;
+}
 void DdsBridgeUnsubscribe(DdsBridgeHandle handle) {
   if (!handle) return;
   auto* state = static_cast<Handle*>(handle);

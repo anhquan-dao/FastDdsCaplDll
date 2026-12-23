@@ -57,24 +57,38 @@ void FastDdsHandleCommand(long source, long sequence, long operation, char topic
     $FastDdsBridge::result.status = "unsubscribed";
     write("[FastDdsBridge] Unsubscribed: source=%d sequence=%d", source, sequence);
   }
-  else if (operation == 1)
+  else if (operation == 1 || operation == 4 || operation == 5)
   {
     strncpy(gFastDdsTopic, topic, elCount(gFastDdsTopic) - 1);
     gFastDdsTopic[elCount(gFastDdsTopic) - 1] = 0;
     topicLength = strlen(gFastDdsTopic);
     for (i = 0; i < topicLength; i++)
       gFastDdsTopicBytes[i] = gFastDdsTopic[i];
-    result = FastDdsSelectTopic(topicLength, gFastDdsTopicBytes);
+    if (operation == 1)
+      result = FastDdsSelectTopic(topicLength, gFastDdsTopicBytes);
+    else if (operation == 4)
+      result = FastDdsAddTopic(topicLength, gFastDdsTopicBytes);
+    else
+      result = FastDdsRemoveTopic(topicLength, gFastDdsTopicBytes);
     if (result != 0)
     {
-      $FastDdsBridge::result.status = "subscription request failed";
-      write("[FastDdsBridge] Topic selection failed: source=%d sequence=%d result=%d topic=%s", source, sequence, result, gFastDdsTopic);
+      $FastDdsBridge::result.status = "topic operation failed";
+      write("[FastDdsBridge] Topic operation failed: source=%d sequence=%d operation=%d result=%d topic=%s", source, sequence, operation, result, gFastDdsTopic);
       return;
     }
-    $FastDdsBridge::result.activeTopic = gFastDdsTopic;
-    $FastDdsBridge::result.recordJson = "";
-    $FastDdsBridge::result.status = "discovering writer and type";
-    write("[FastDdsBridge] Discovering writer and type: source=%d sequence=%d topic=%s", source, sequence, gFastDdsTopic);
+    if (operation == 5)
+    {
+      $FastDdsBridge::result.activeTopic = "";
+      $FastDdsBridge::result.status = "topic removed";
+    }
+    else
+    {
+      $FastDdsBridge::result.activeTopic = gFastDdsTopic;
+      if (operation == 1)
+        $FastDdsBridge::result.recordJson = "";
+      $FastDdsBridge::result.status = "discovering writer and type";
+    }
+    write("[FastDdsBridge] Topic operation accepted: source=%d sequence=%d operation=%d monitored=%d topic=%s", source, sequence, operation, FastDdsSubscriptionCount(), gFastDdsTopic);
   }
   else
   {
@@ -137,7 +151,7 @@ on key 'a'
   topicLength = strlen(gFastDdsTopic);
   for (i = 0; i < topicLength; i++)
     gFastDdsTopicBytes[i] = gFastDdsTopic[i];
-  result = FastDdsSelectTopic(topicLength, gFastDdsTopicBytes);
+  result = FastDdsAddTopic(topicLength, gFastDdsTopicBytes);
   if (result != 0)
   {
     write("[FastDdsBridge] Key 'a': subscription failed: result=%d topic=%s", result, gFastDdsTopic);
@@ -192,46 +206,53 @@ on timer gFastDdsPoll
   long fieldIndex;
   long keySize;
   long valueSize;
-  size = FastDdsNextRecord(elCount(gFastDdsRecordBytes), gFastDdsRecordBytes);
-  if (size > 0)
+  long recordIndex;
+  // Drain a bounded batch so multiple active readers do not accumulate a queue.
+  for (recordIndex = 0; recordIndex < 32; recordIndex++)
   {
-    for (i = 0; i < size; i++)
-      gFastDdsRecord[i] = gFastDdsRecordBytes[i];
-    gFastDdsRecord[size] = 0;
-    gFastDdsRecordSequence++;
-    // Publish the record first; recordSequence is the consumer's update trigger.
-    // Keep this path active for both vCDL commands and the key 'a' observer.
-    $FastDdsBridge::result.recordJson = gFastDdsRecord;
-    $FastDdsBridge::result.recordSequence = gFastDdsRecordSequence;
-    write("[FastDdsBridge] Record received: sequence=%d bytes=%d topic=%s", gFastDdsRecordSequence, size, gFastDdsTopic);
-    if (gFastDdsBystanderMode)
+    size = FastDdsNextRecord(elCount(gFastDdsRecordBytes), gFastDdsRecordBytes);
+    if (size == 0)
+      break;
+    if (size > 0)
     {
-      write("[FastDdsBridge] %s", gFastDdsRecord);
-      fieldCount = FastDdsJsonParse(size, gFastDdsRecordBytes);
-      if (fieldCount < 0)
-        write("[FastDdsBridge] JSON field parsing failed: result=%d", fieldCount);
-      for (fieldIndex = 0; fieldIndex < fieldCount; fieldIndex++)
+      for (i = 0; i < size; i++)
+        gFastDdsRecord[i] = gFastDdsRecordBytes[i];
+      gFastDdsRecord[size] = 0;
+      gFastDdsRecordSequence++;
+      // Publish the record first; recordSequence is the consumer's update trigger.
+      $FastDdsBridge::result.recordJson = gFastDdsRecord;
+      $FastDdsBridge::result.recordSequence = gFastDdsRecordSequence;
+      write("[FastDdsBridge] Record received: sequence=%d bytes=%d", gFastDdsRecordSequence, size);
+      if (gFastDdsBystanderMode)
       {
-        keySize = FastDdsJsonKey(fieldIndex, elCount(gFastDdsFieldKeyBytes), gFastDdsFieldKeyBytes);
-        valueSize = FastDdsJsonValue(fieldIndex, elCount(gFastDdsFieldValueBytes), gFastDdsFieldValueBytes);
-        if (keySize <= 0 || keySize > elCount(gFastDdsFieldKeyBytes) ||
-            valueSize <= 0 || valueSize > elCount(gFastDdsFieldValueBytes))
+        write("[FastDdsBridge] %s", gFastDdsRecord);
+        fieldCount = FastDdsJsonParse(size, gFastDdsRecordBytes);
+        if (fieldCount < 0)
+          write("[FastDdsBridge] JSON field parsing failed: result=%d", fieldCount);
+        for (fieldIndex = 0; fieldIndex < fieldCount; fieldIndex++)
         {
-          write("[FastDdsBridge] Field %d exceeds map display buffer: key=%d value=%d", fieldIndex, keySize, valueSize);
-          continue;
+          keySize = FastDdsJsonKey(fieldIndex, elCount(gFastDdsFieldKeyBytes), gFastDdsFieldKeyBytes);
+          valueSize = FastDdsJsonValue(fieldIndex, elCount(gFastDdsFieldValueBytes), gFastDdsFieldValueBytes);
+          if (keySize <= 0 || keySize > elCount(gFastDdsFieldKeyBytes) ||
+              valueSize <= 0 || valueSize > elCount(gFastDdsFieldValueBytes))
+          {
+            write("[FastDdsBridge] Field %d exceeds map display buffer: key=%d value=%d", fieldIndex, keySize, valueSize);
+            continue;
+          }
+          for (i = 0; i < keySize; i++)
+            gFastDdsFieldKey[i] = gFastDdsFieldKeyBytes[i];
+          for (i = 0; i < valueSize; i++)
+            gFastDdsFieldValue[i] = gFastDdsFieldValueBytes[i];
+          write("[FastDdsBridge] %s = %s", gFastDdsFieldKey, gFastDdsFieldValue);
         }
-        for (i = 0; i < keySize; i++)
-          gFastDdsFieldKey[i] = gFastDdsFieldKeyBytes[i];
-        for (i = 0; i < valueSize; i++)
-          gFastDdsFieldValue[i] = gFastDdsFieldValueBytes[i];
-        write("[FastDdsBridge] %s = %s", gFastDdsFieldKey, gFastDdsFieldValue);
       }
     }
-  }
-  else if (size < 0)
-  {
-    $FastDdsBridge::result.status = "DDS record exceeds CANoe bridge buffer";
-    write("[FastDdsBridge] Record exceeds CANoe bridge buffer: capacity=%d result=%d topic=%s", elCount(gFastDdsRecordBytes), size, gFastDdsTopic);
+    else
+    {
+      $FastDdsBridge::result.status = "DDS record exceeds CANoe bridge buffer";
+      write("[FastDdsBridge] Record exceeds CANoe bridge buffer: capacity=%d result=%d", elCount(gFastDdsRecordBytes), size);
+      FastDdsDiscardRecord();
+    }
   }
   setTimer(gFastDdsPoll, 50);
 }

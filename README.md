@@ -49,7 +49,18 @@ writers across all topics, independently of the selected data reader. Removed
 writers are removed from the list. The recorded IP is an advertised IPv4
 unicast locator; it may be empty when none was announced. It is not a
 packet-capture source address.
-Selecting another topic closes the old reader and clears queued old records.
+`FastDdsSelectTopic` and `DdsBridgeSubscribe` retain their replace-all behavior.
+`FastDdsAddTopic` / `DdsBridgeAddTopic` add another reader while existing
+readers remain active; repeated adds of the same topic are idempotent.
+`FastDdsRemoveTopic` / `DdsBridgeRemoveTopic` close one reader, and
+`FastDdsUnsubscribe` / `DdsBridgeUnsubscribe` close all readers. The core
+interleaves records from monitored topics in one queue-facing API; each JSON
+record carries its own `topic` field. A separate discovery participant still
+tracks all announced writers. Each monitored topic uses its own DDS participant
+and reader so its type and QoS state remain independent.
+The CAPL node drains up to 32 records every 50 ms. If one record exceeds its
+32 KiB buffer, it reports and discards that record so other topics continue
+to be delivered.
 Use the DDS topic name from `canoe/CAPL/VAPIDDS_TopicDictionary.cin`, not its
 CANoe object path. The workspace's vCDL uses domain 30. This separate reader
 does not populate CANoe's DDS Trace.
@@ -105,6 +116,11 @@ incrementing `requestSequence`. Read `result.acceptedSource` and
 `result.acceptedSequence` for acknowledgement. The Test Executive should
 acquire the test lease (operation 2) before a test and release it (operation 3)
 in teardown. Manual requests are rejected while the lease is held.
+For vCDL commands, operation `1` selects one topic and replaces current
+subscriptions; operation `4` adds the named topic; operation `5` removes only
+the named topic; operation `0` removes all. `result.activeTopic` is the last
+requested topic, while `result.recordJson.topic` identifies each received
+record. `FastDdsSubscriptionCount()` reports the number of monitored topics.
 
 ### CAPL topic and writer lists
 
@@ -152,12 +168,13 @@ reports an error for larger records instead of silently truncating them. The
 standalone C ABI and CLI do not have this CAPL buffer limit.
 
 For a standalone Write-window check, press `a` while this CAPL node has keyboard
-focus. It subscribes directly to `SDV_ENERGY_POWER_SYSTEM_BASE_POWERSYSTEMBASE_ACTUAL_POWER_STATE`
+focus. It adds `SDV_ENERGY_POWER_SYSTEM_BASE_POWERSYSTEMBASE_ACTUAL_POWER_STATE`
 and prints each JSON record followed by flattened `key = value` fields. Nested
 keys use `::`; enum fields show both their name and numeric value. This debug
 path also updates `FastDdsBridge::result.activeTopic`, `recordJson`, and
 `recordSequence` so a connected distributed-object consumer can trace the same
-records. A subsequent vCDL command returns to the normal bridge path.
+records. A subsequent vCDL command returns to the normal bridge path; use
+operation `1` to replace all monitored topics.
 
 ## Verification before replacing the existing panel receiver
 

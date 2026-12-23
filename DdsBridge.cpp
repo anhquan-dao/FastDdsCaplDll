@@ -34,6 +34,7 @@
 #include <deque>
 #include <filesystem>
 #include <iomanip>
+#include <iterator>
 #include <mutex>
 #include <map>
 #include <set>
@@ -328,18 +329,23 @@ struct Bridge::Impl final : fd::DomainParticipantListener {
   }
 };
 
-Bridge::Bridge() : impl_(std::make_unique<Impl>()) {}
+Bridge::Bridge() : Bridge(true) {}
+Bridge::Bridge(bool enable_discovery)
+    : impl_(std::make_unique<Impl>()), discovery_enabled_(enable_discovery) {}
 Bridge::~Bridge() { stop(); }
 
 bool Bridge::start(std::uint32_t domain, std::string& error) {
   if (domain > 232) { error = "DDS domain must be between 0 and 232"; return false; }
   stop();
+  domain_ = domain;
   impl_->domain = domain;
-  impl_->discovery_participant = fd::DomainParticipantFactory::get_instance()
-      ->create_participant(domain, fd::PARTICIPANT_QOS_DEFAULT, impl_.get());
-  if (!impl_->discovery_participant) {
-    error = "could not create DDS discovery participant";
-    return false;
+  if (discovery_enabled_) {
+    impl_->discovery_participant = fd::DomainParticipantFactory::get_instance()
+        ->create_participant(domain, fd::PARTICIPANT_QOS_DEFAULT, impl_.get());
+    if (!impl_->discovery_participant) {
+      error = "could not create DDS discovery participant";
+      return false;
+    }
   }
   impl_->status_event("started", "domain " + std::to_string(domain));
   return true;
@@ -347,6 +353,8 @@ bool Bridge::start(std::uint32_t domain, std::string& error) {
 
 bool Bridge::subscribe(const std::string& topic_name, std::string& error) {
   if (topic_name.empty()) { error = "topic name is empty"; return false; }
+  extra_bridges_.clear();
+  poll_cursor_ = 0;
   impl_->destroy_participant();
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -362,6 +370,48 @@ bool Bridge::subscribe(const std::string& topic_name, std::string& error) {
   }
   impl_->status_event("discovering", "waiting for writer; TypeObject or XML fallback will be used");
   return true;
+}
+
+bool Bridge::add_topic(const std::string& topic_name, std::string& error) {
+  if (topic_name.empty()) { error = "topic name is empty"; return false; }
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->selected_topic == topic_name) return true;
+  }
+  if (extra_bridges_.find(topic_name) != extra_bridges_.end()) return true;
+  if (subscription_count() == 0) return subscribe(topic_name, error);
+  std::unique_ptr<Bridge> additional(new Bridge(false));
+  if (!additional->start(domain_, error) || !additional->subscribe(topic_name, error))
+    return false;
+  extra_bridges_.emplace(topic_name, std::move(additional));
+  return true;
+}
+
+bool Bridge::remove_topic(const std::string& topic_name) {
+  if (topic_name.empty()) return false;
+  bool primary = false;
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    primary = impl_->selected_topic == topic_name;
+  }
+  if (primary) {
+    impl_->destroy_participant();
+    {
+      std::lock_guard<std::mutex> lock(impl_->mutex);
+      impl_->selected_topic.clear();
+      impl_->records.clear();
+    }
+    poll_cursor_ = 0;
+    return true;
+  }
+  const bool removed = extra_bridges_.erase(topic_name) != 0;
+  if (removed) poll_cursor_ = 0;
+  return removed;
+}
+
+std::uint32_t Bridge::subscription_count() const {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  return static_cast<std::uint32_t>(extra_bridges_.size() + !impl_->selected_topic.empty());
 }
 
 bool Bridge::validate_fallback(const std::string& topic_name, std::string& error) {
@@ -411,6 +461,8 @@ bool Bridge::decode_hex(const std::string& topic_name, const std::string& payloa
 }
 
 void Bridge::unsubscribe() {
+  extra_bridges_.clear();
+  poll_cursor_ = 0;
   impl_->destroy_participant();
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -431,15 +483,29 @@ void Bridge::stop() {
 }
 
 bool Bridge::try_pop(Record& record) {
-  std::lock_guard<std::mutex> lock(impl_->mutex);
-  if (impl_->records.empty()) return false;
-  record = std::move(impl_->records.front());
-  impl_->records.pop_front();
-  return true;
+  const auto sources = extra_bridges_.size() + 1;
+  for (std::size_t offset = 0; offset < sources; ++offset) {
+    const auto index = (poll_cursor_ + offset) % sources;
+    if (index == 0) {
+      std::lock_guard<std::mutex> lock(impl_->mutex);
+      if (impl_->records.empty()) continue;
+      record = std::move(impl_->records.front());
+      impl_->records.pop_front();
+    } else {
+      auto child = extra_bridges_.begin();
+      std::advance(child, index - 1);
+      if (!child->second->try_pop(record)) continue;
+    }
+    poll_cursor_ = (index + 1) % sources;
+    return true;
+  }
+  return false;
 }
 
 std::uint64_t Bridge::unread_count() const {
-  return impl_->reader ? impl_->reader->get_unread_count() : 0;
+  std::uint64_t count = impl_->reader ? impl_->reader->get_unread_count() : 0;
+  for (const auto& [name, child] : extra_bridges_) count += child->unread_count();
+  return count;
 }
 
 std::string Bridge::status() const {

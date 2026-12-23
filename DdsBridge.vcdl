@@ -10,7 +10,9 @@ namespace FastDdsBridge
     Unsubscribe = 0,
     Subscribe = 1,
     AcquireTestLease = 2,
-    ReleaseTestLease = 3
+    ReleaseTestLease = 3,
+    AddTopic = 4,
+    RemoveTopic = 5
   }
 
   enum Source : int32

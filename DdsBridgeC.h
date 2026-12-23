@@ -23,6 +23,10 @@ DDS_BRIDGE_API DdsBridgeHandle DdsBridgeCreate(void);
 DDS_BRIDGE_API void DdsBridgeDestroy(DdsBridgeHandle handle);
 DDS_BRIDGE_API int DdsBridgeStart(DdsBridgeHandle handle, uint32_t domain);
 DDS_BRIDGE_API int DdsBridgeSubscribe(DdsBridgeHandle handle, const char* topic_utf8);
+// Add/remove one topic without disturbing other monitored topics.
+DDS_BRIDGE_API int DdsBridgeAddTopic(DdsBridgeHandle handle, const char* topic_utf8);
+DDS_BRIDGE_API int DdsBridgeRemoveTopic(DdsBridgeHandle handle, const char* topic_utf8);
+DDS_BRIDGE_API uint32_t DdsBridgeSubscriptionCount(DdsBridgeHandle handle);
 DDS_BRIDGE_API void DdsBridgeUnsubscribe(DdsBridgeHandle handle);
 
 // 0 means no record; positive means bytes copied; negative means required

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,9 @@ class Bridge {
 
   bool start(std::uint32_t domain, std::string& error);
   bool subscribe(const std::string& topic_name, std::string& error);
+  bool add_topic(const std::string& topic_name, std::string& error);
+  bool remove_topic(const std::string& topic_name);
+  std::uint32_t subscription_count() const;
   bool validate_fallback(const std::string& topic_name, std::string& error);
   bool decode_hex(const std::string& topic_name, const std::string& payload_hex,
                   std::string& decoded_json, std::string& error);
@@ -41,8 +45,13 @@ class Bridge {
   std::vector<WriterInfo> discovered_writers(const std::string& ip) const;
 
  private:
+  explicit Bridge(bool enable_discovery);
   struct Impl;
   std::unique_ptr<Impl> impl_;
+  std::map<std::string, std::unique_ptr<Bridge>> extra_bridges_;
+  std::uint32_t domain_ = 30;
+  std::size_t poll_cursor_ = 0;
+  bool discovery_enabled_ = true;
 };
 
 }  // namespace sdv::dds_bridge
