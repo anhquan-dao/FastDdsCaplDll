@@ -30,8 +30,17 @@ FASTDDS_JSON_MAP_API uint32_t FastDdsJsonMapKey(
     FastDdsJsonMapHandle handle, uint32_t index, char* output, uint32_t capacity);
 FASTDDS_JSON_MAP_API uint32_t FastDdsJsonMapValue(
     FastDdsJsonMapHandle handle, uint32_t index, char* output, uint32_t capacity);
+// Enum fields return the numeric value through Value and the symbolic name
+// through EnumName. Returns 0 for a non-enum field.
+FASTDDS_JSON_MAP_API uint32_t FastDdsJsonMapEnumName(
+    FastDdsJsonMapHandle handle, uint32_t index, char* output, uint32_t capacity);
 FASTDDS_JSON_MAP_API uint32_t FastDdsJsonMapFind(
     FastDdsJsonMapHandle handle, const char* key_utf8, char* output, uint32_t capacity);
+// Bridge-record envelope fields; return 0 when absent. Capacity includes NUL.
+FASTDDS_JSON_MAP_API uint32_t FastDdsJsonMapTopic(
+    FastDdsJsonMapHandle handle, char* output, uint32_t capacity);
+FASTDDS_JSON_MAP_API uint32_t FastDdsJsonMapReceiveTime(
+    FastDdsJsonMapHandle handle, char* output, uint32_t capacity);
 
 #ifdef __cplusplus
 }

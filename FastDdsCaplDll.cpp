@@ -1,4 +1,5 @@
 #include "DdsBridge.h"
+#include "FallbackFieldCatalog.h"
 #include "FastDdsJsonMap.h"
 #include <cdll.h>
 #include <VIA.h>
@@ -6,6 +7,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <set>
 #include <string>
@@ -139,6 +141,26 @@ int32_t CAPLEXPORT CAPLPASCAL FastDdsJsonValue(uint32_t index,
       field_map, index, reinterpret_cast<char*>(output), capacity));
 }
 
+int32_t CAPLEXPORT CAPLPASCAL FastDdsJsonEnumName(uint32_t index,
+                                                  uint32_t capacity,
+                                                  uint8_t* output) {
+  std::lock_guard<std::mutex> lock(mutex);
+  return static_cast<int32_t>(FastDdsJsonMapEnumName(
+      field_map, index, reinterpret_cast<char*>(output), capacity));
+}
+
+int32_t CAPLEXPORT CAPLPASCAL FastDdsJsonTopic(uint32_t capacity, uint8_t* output) {
+  std::lock_guard<std::mutex> lock(mutex);
+  return static_cast<int32_t>(FastDdsJsonMapTopic(
+      field_map, reinterpret_cast<char*>(output), capacity));
+}
+
+int32_t CAPLEXPORT CAPLPASCAL FastDdsJsonReceiveTime(uint32_t capacity, uint8_t* output) {
+  std::lock_guard<std::mutex> lock(mutex);
+  return static_cast<int32_t>(FastDdsJsonMapReceiveTime(
+      field_map, reinterpret_cast<char*>(output), capacity));
+}
+
 int32_t CAPLEXPORT CAPLPASCAL FastDdsTopicCount() {
   return static_cast<int32_t>(sdv::dds_bridge::Bridge::defined_topic_count());
 }
@@ -155,6 +177,21 @@ int32_t CAPLEXPORT CAPLPASCAL FastDdsTopicType(uint32_t index,
   std::string name, type;
   if (!sdv::dds_bridge::Bridge::defined_topic(index, name, type)) return 0;
   return copy_text(type, capacity, output);
+}
+
+int32_t CAPLEXPORT CAPLPASCAL FastDdsTopicFieldCount(uint32_t topic_index) {
+  if (topic_index >= std::size(kFallbackTopicFields)) return -1;
+  return static_cast<int32_t>(kFallbackTopicFields[topic_index].count);
+}
+
+int32_t CAPLEXPORT CAPLPASCAL FastDdsTopicFieldName(uint32_t topic_index,
+                                                     uint32_t field_index,
+                                                     uint32_t capacity,
+                                                     uint8_t* output) {
+  if (topic_index >= std::size(kFallbackTopicFields) ||
+      field_index >= kFallbackTopicFields[topic_index].count) return 0;
+  return copy_text(kFallbackFieldNames[kFallbackTopicFields[topic_index].start + field_index],
+                   capacity, output);
 }
 
 // Count distinct discovered writer GUIDs for one XML-defined topic.
@@ -223,9 +260,14 @@ CAPL_DLL_INFO4 g_table[] = {
   {"FastDdsJsonParse", (CAPL_FARCALL)FastDdsJsonParse, "Fast DDS", "Flatten DDS record fields", 'L', 2, "DB", "\000\001", {"length", "json"}},
   {"FastDdsJsonKey", (CAPL_FARCALL)FastDdsJsonKey, "Fast DDS", "Copy flattened field key", 'L', 3, "DDB", "\000\000\001", {"index", "capacity", "output"}},
   {"FastDdsJsonValue", (CAPL_FARCALL)FastDdsJsonValue, "Fast DDS", "Copy flattened field value", 'L', 3, "DDB", "\000\000\001", {"index", "capacity", "output"}},
+  {"FastDdsJsonEnumName", (CAPL_FARCALL)FastDdsJsonEnumName, "Fast DDS", "Copy enum name, or return 0 for non-enum", 'L', 3, "DDB", "\000\000\001", {"index", "capacity", "output"}},
+  {"FastDdsJsonTopic", (CAPL_FARCALL)FastDdsJsonTopic, "Fast DDS", "Copy record topic name", 'L', 2, "DB", "\000\001", {"capacity", "output"}},
+  {"FastDdsJsonReceiveTime", (CAPL_FARCALL)FastDdsJsonReceiveTime, "Fast DDS", "Copy local reception time", 'L', 2, "DB", "\000\001", {"capacity", "output"}},
   {"FastDdsTopicCount", (CAPL_FARCALL)FastDdsTopicCount, "Fast DDS", "Count XML-defined topics", 'L', 0, "", "", {""}},
   {"FastDdsTopicName", (CAPL_FARCALL)FastDdsTopicName, "Fast DDS", "Copy XML topic name", 'L', 3, "DDB", "\000\000\001", {"index", "capacity", "output"}},
   {"FastDdsTopicType", (CAPL_FARCALL)FastDdsTopicType, "Fast DDS", "Copy XML topic type", 'L', 3, "DDB", "\000\000\001", {"index", "capacity", "output"}},
+  {"FastDdsTopicFieldCount", (CAPL_FARCALL)FastDdsTopicFieldCount, "Fast DDS", "Count flattened fields in XML topic", 'L', 1, "D", "\000", {"topicIndex"}},
+  {"FastDdsTopicFieldName", (CAPL_FARCALL)FastDdsTopicFieldName, "Fast DDS", "Copy flattened XML field name", 'L', 4, "DDDB", "\000\000\000\001", {"topicIndex", "fieldIndex", "capacity", "output"}},
   {"FastDdsTopicWriterCount", (CAPL_FARCALL)FastDdsTopicWriterCount, "Fast DDS", "Count discovered writers for XML topic", 'L', 3, "DDB", "\000\000\001", {"topicIndex", "ipLength", "ip"}},
   {"FastDdsWriterCount", (CAPL_FARCALL)FastDdsWriterCount, "Fast DDS", "Snapshot discovered writers by IP", 'L', 2, "DB", "\000\001", {"ipLength", "ip"}},
   {"FastDdsWriterTopic", (CAPL_FARCALL)FastDdsWriterTopic, "Fast DDS", "Copy discovered writer topic", 'L', 3, "DDB", "\000\000\001", {"index", "capacity", "output"}},

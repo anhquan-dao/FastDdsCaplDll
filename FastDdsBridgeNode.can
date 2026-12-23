@@ -3,11 +3,12 @@
 // The Abstract objects are local CANoe data, not DDS publications.
 includes
 {
-  #pragma library("FastDdsCaplDll.vmodule")
+  #pragma library("..\Modules\FastDdsBridge.vmodule")
 }
 
 variables
 {
+  // FastDDS Bridge Variables
   msTimer gFastDdsPoll;
   char gFastDdsTopic[1024];
   byte gFastDdsTopicBytes[1024];
@@ -17,92 +18,67 @@ variables
   byte gFastDdsFieldKeyBytes[1024];
   char gFastDdsFieldValue[4096];
   byte gFastDdsFieldValueBytes[4096];
+  char gFastDdsEnumName[4096];
+  byte gFastDdsEnumNameBytes[4096];
   long gFastDdsTestLease = 0;
   long gFastDdsRecordSequence = 0;
   long gFastDdsBystanderMode = 0;
+  char gFastDdsRecordTopic[1024];
+  byte gFastDdsRecordTopicBytes[1024];
+  
+  // DDS Panel Variables
+  char gVapiDdsRxSearchText[180];
+  char gVapiDdsTxSearchText[180];
+  char gVapiDdsDirectionText[4];
+  char gVapiDdsPanelStatusText[180];
+  char gVapiDdsTxResultText[220];
+  long gVapiDdsPanelResultCount = 0;
+//  long gVapiDdsPanelTxResultCount = 0;
+//  long gVapiDdsPanelRxResultTopicId[VAPIDDS_MAX_SEARCH_RESULTS];
+//  long gVapiDdsPanelTxResultTopicId[VAPIDDS_MAX_SEARCH_RESULTS];
+  long gVapiDdsPanelSelectedTxTopicId = -1;
+  char gVapiDdsPanelSelectedTopicName[180];
+  msTimer gVapiDdsPanelConnectRefreshTimer;
+  long gVapiDdsPanelConnectRefreshAttempt = 0;
+  
+  // Vapi DDS Data Persistent Monitoring
+  _align(1) struct MonitorTopicMap{
+    char sep[2];
+    char gDataIndex;
+    char gDataName[180];
+  };
+  struct MonitorTopicMap gMonitorTopicMap[10];
+  // Instead of going through all index of gMonitorTopicMap and perform memcmp on the member gDataName,
+  // a serialized lookup string is created and strstr is used to search for the index of monitoring topic.
+  char gMonitoredTopicCombi[__size_of(struct MonitorTopicMap)*10+1];
+  long gMonitorCount = -1;
+  
+  // Common
+  char gMemberPath[128];
+  long gTopicCount;
 }
 
-void FastDdsHandleCommand(long source, long sequence, long operation, char topic[])
-{
-  long result;
-  long i;
-  long topicLength;
-  gFastDdsBystanderMode = 0;
-  if (source == 0 && gFastDdsTestLease)
-  {
-    $FastDdsBridge::result.status = "manual request rejected: Test Executive holds lease";
-    write("[FastDdsBridge] Rejected manual command: sequence=%d operation=%d; Test Executive holds lease", sequence, operation);
-    return;
-  }
 
-  if (operation == 2 && source == 1)
-  {
-    gFastDdsTestLease = 1;
-    $FastDdsBridge::result.testLeaseHeld = 1;
-    $FastDdsBridge::result.status = "Test Executive lease acquired";
-    write("[FastDdsBridge] Test Executive lease acquired: sequence=%d", sequence);
-  }
-  else if (operation == 3 && source == 1)
-  {
-    gFastDdsTestLease = 0;
-    $FastDdsBridge::result.testLeaseHeld = 0;
-    $FastDdsBridge::result.status = "Test Executive lease released";
-    write("[FastDdsBridge] Test Executive lease released: sequence=%d", sequence);
-  }
-  else if (operation == 0)
-  {
-    FastDdsUnsubscribe();
-    $FastDdsBridge::result.activeTopic = "";
-    $FastDdsBridge::result.recordJson = "";
-    $FastDdsBridge::result.status = "unsubscribed";
-    write("[FastDdsBridge] Unsubscribed: source=%d sequence=%d", source, sequence);
-  }
-  else if (operation == 1 || operation == 4 || operation == 5)
-  {
-    strncpy(gFastDdsTopic, topic, elCount(gFastDdsTopic) - 1);
-    gFastDdsTopic[elCount(gFastDdsTopic) - 1] = 0;
-    topicLength = strlen(gFastDdsTopic);
-    for (i = 0; i < topicLength; i++)
-      gFastDdsTopicBytes[i] = gFastDdsTopic[i];
-    if (operation == 1)
-      result = FastDdsSelectTopic(topicLength, gFastDdsTopicBytes);
-    else if (operation == 4)
-      result = FastDdsAddTopic(topicLength, gFastDdsTopicBytes);
-    else
-      result = FastDdsRemoveTopic(topicLength, gFastDdsTopicBytes);
-    if (result != 0)
-    {
-      $FastDdsBridge::result.status = "topic operation failed";
-      write("[FastDdsBridge] Topic operation failed: source=%d sequence=%d operation=%d result=%d topic=%s", source, sequence, operation, result, gFastDdsTopic);
-      return;
-    }
-    if (operation == 5)
-    {
-      $FastDdsBridge::result.activeTopic = "";
-      $FastDdsBridge::result.status = "topic removed";
-    }
-    else
-    {
-      $FastDdsBridge::result.activeTopic = gFastDdsTopic;
-      if (operation == 1)
-        $FastDdsBridge::result.recordJson = "";
-      $FastDdsBridge::result.status = "discovering writer and type";
-    }
-    write("[FastDdsBridge] Topic operation accepted: source=%d sequence=%d operation=%d monitored=%d topic=%s", source, sequence, operation, FastDdsSubscriptionCount(), gFastDdsTopic);
-  }
-  else
-  {
-    $FastDdsBridge::result.status = "invalid operation";
-    write("[FastDdsBridge] Invalid operation: source=%d sequence=%d operation=%d", source, sequence, operation);
-    return;
-  }
-  $FastDdsBridge::result.acceptedSource = source;
-  $FastDdsBridge::result.acceptedSequence = sequence;
+on stopMeasurement
+{
+  cancelTimer(gFastDdsPoll);
+  FastDdsStop();
+  write("[FastDdsBridge] Fast DDS stopped");
 }
 
 on start
 {
   long result;
+  long i;
+  byte emptyIp[1];
+  byte topicBytes[1024];
+  char topicName[1024];
+  long topicCount;
+  long topicIndex;
+  long writerCount;
+  long required;
+  long availableTopics;
+  
   result = FastDdsStart(30);
   if (result != 0)
   {
@@ -118,11 +94,136 @@ on start
   $FastDdsBridge::result.activeTopic = "";
   $FastDdsBridge::result.testLeaseHeld = 0;
   setTimer(gFastDdsPoll, 50);
+  
+  VapiDds_ClearTxSearchResults();
+  VapiDds_ClearRxSearchResults();
+  sysSetVariableString(sysvar::VAPIDDS_Panel::RxActiveTopicName, "");
+  sysSetVariableLong(sysvar::VAPIDDS_Panel::HasReceivedSample, 0);  
+  
+  for (i=0; i<5;i++) {
+    snprintf(gMemberPath, elcount(gMemberPath), "RxFieldNames.name_%d", i);
+    sysSetVariableString("VAPIDDS_Panel", gMemberPath, "");
+    snprintf(gMemberPath, elcount(gMemberPath), "RxFieldNames.value_%d", i);
+    sysSetVariableString("VAPIDDS_Panel", gMemberPath, "");
+  }
+  
+  gTopicCount = FastDdsTopicCount();
+  availableTopics = 0;
+  for (topicIndex = 0; topicIndex < topicCount; topicIndex++)
+  {
+    writerCount = FastDdsTopicWriterCount(topicIndex, 0, emptyIp);
+    if (writerCount <= 0)
+      continue;
+    required = FastDdsTopicName(topicIndex, elCount(topicBytes), topicBytes);
+    if (required <= 0 || required > elCount(topicBytes))
+    {
+      write("[FastDdsBridge] Topic index %d has %d writer(s), but its name exceeds the display buffer", topicIndex, writerCount);
+      continue;
+    }
+    for (i = 0; i < required; i++)
+      topicName[i] = topicBytes[i];
+    write("[FastDdsBridge] Available topic: %s writers=%d", topicName, writerCount);
+    availableTopics++;
+  }
+  write("[FastDdsBridge] Writer scan: %d of %d defined topics currently have writers", availableTopics, topicCount);
+  
+  for (i = 0; i < elcount(gMonitorTopicMap); i++) {
+    gMonitorTopicMap[i].sep[0] = 9;
+    gMonitorTopicMap[i].sep[1] = 9;
+    gMonitorTopicMap[i].gDataIndex = 0x30 + i;
+    FillArray(gMonitorTopicMap[i].gDataName, 0, elcount(gMonitorTopicMap[i].gDataName), 0x20);
+  }
+
+}
+
+/////////////////////////////////////////////////////
+// FastDDS Bridge implementation
+// Usage: Read DDS topic and parse related information without having to manually typing out their implementation
+////////////////////////////////////////////////////
+void FastDdsHandleCommand(long source, long sequence, long operation, char topic[])
+{
+  long result;
+  long i;
+  long topicLength;
+  gFastDdsBystanderMode = 0;
+  if (source == FastDdsBridge::Source::Manual && gFastDdsTestLease)
+  {
+    $FastDdsBridge::result.status = "manual request rejected: Test Executive holds lease";
+    write("[FastDdsBridge] Rejected manual command: sequence=%d operation=%d; Test Executive holds lease", sequence, operation);
+    return;
+  }
+
+  if (operation == FastDdsBridge::Operation::AcquireTestLease && source == FastDdsBridge::Source::TestExecutive)
+  {
+    gFastDdsTestLease = 1;
+    $FastDdsBridge::result.testLeaseHeld = 1;
+    $FastDdsBridge::result.status = "Test Executive lease acquired";
+    write("[FastDdsBridge] Test Executive lease acquired: sequence=%d", sequence);
+  }
+  else if (operation == FastDdsBridge::Operation::ReleaseTestLease && source == FastDdsBridge::Source::TestExecutive)
+  {
+    gFastDdsTestLease = 0;
+    $FastDdsBridge::result.testLeaseHeld = 0;
+    $FastDdsBridge::result.status = "Test Executive lease released";
+    write("[FastDdsBridge] Test Executive lease released: sequence=%d", sequence);
+  }
+  else if (operation == FastDdsBridge::Operation::Unsubscribe)
+  {
+    FastDdsUnsubscribe();
+    $FastDdsBridge::result.activeTopic = "";
+    $FastDdsBridge::result.recordJson = "";
+    $FastDdsBridge::result.status = "unsubscribed";
+    write("[FastDdsBridge] Unsubscribed: source=%d sequence=%d", source, sequence);
+  }
+  else if (operation == FastDdsBridge::Operation::Subscribe || operation == FastDdsBridge::Operation::AddTopic)
+  {
+    strncpy(gFastDdsTopic, topic, elCount(gFastDdsTopic) - 1);
+    gFastDdsTopic[elCount(gFastDdsTopic) - 1] = 0;
+    topicLength = strlen(gFastDdsTopic);
+    for (i = 0; i < topicLength; i++)
+      gFastDdsTopicBytes[i] = gFastDdsTopic[i];
+    result = FastDdsAddTopic(topicLength, gFastDdsTopicBytes);
+    if (result != 0)
+    {
+      $FastDdsBridge::result.status = "subscription request failed";
+      write("[FastDdsBridge] Topic selection failed: source=%d sequence=%d result=%d topic=%s", source, sequence, result, gFastDdsTopic);
+      return;
+    }
+    $FastDdsBridge::result.activeTopic = gFastDdsTopic;
+    $FastDdsBridge::result.recordJson = "";
+    $FastDdsBridge::result.status = "discovering writer and type";
+    write("[FastDdsBridge] Discovering writer and type: source=%d sequence=%d topic=%s", source, sequence, gFastDdsTopic);
+  }
+  else if (operation == FastDdsBridge::Operation::RemoveTopic)
+  {
+    strncpy(gFastDdsTopic, topic, elCount(gFastDdsTopic) - 1);
+    gFastDdsTopic[elCount(gFastDdsTopic) - 1] = 0;
+    topicLength = strlen(gFastDdsTopic);
+    for (i = 0; i < topicLength; i++)
+      gFastDdsTopicBytes[i] = gFastDdsTopic[i];
+    result = FastDdsRemoveTopic(topicLength, gFastDdsTopicBytes);
+    if (result != 0)
+    {
+      $FastDdsBridge::result.status = "topic removal failed";
+      write("[FastDdsBridge] Topic removal failed: source=%d sequence=%d result=%d topic=%s", source, sequence, result, gFastDdsTopic);
+      return;
+    }
+    $FastDdsBridge::result.status = "topic removed";
+    write("[FastDdsBridge] Removed topic: source=%d sequence=%d topic=%s remaining=%d", source, sequence, gFastDdsTopic, FastDdsSubscriptionCount());
+  }
+  else
+  {
+    $FastDdsBridge::result.status = "invalid operation";
+    write("[FastDdsBridge] Invalid operation: source=%d sequence=%d operation=%d", source, sequence, operation);
+    return;
+  }
+  $FastDdsBridge::result.acceptedSource = source;
+  $FastDdsBridge::result.acceptedSequence = sequence;
 }
 
 on value_update FastDdsBridge::testExecutiveCommand.requestSequence
 {
-  FastDdsHandleCommand(1,
+  FastDdsHandleCommand(FastDdsBridge::Source::TestExecutive,
     $FastDdsBridge::testExecutiveCommand.requestSequence,
     $FastDdsBridge::testExecutiveCommand.operation,
     $FastDdsBridge::testExecutiveCommand.topicName);
@@ -130,7 +231,7 @@ on value_update FastDdsBridge::testExecutiveCommand.requestSequence
 
 on value_update FastDdsBridge::manualCommand.requestSequence
 {
-  FastDdsHandleCommand(0,
+  FastDdsHandleCommand(FastDdsBridge::Source::Manual,
     $FastDdsBridge::manualCommand.requestSequence,
     $FastDdsBridge::manualCommand.operation,
     $FastDdsBridge::manualCommand.topicName);
@@ -158,44 +259,7 @@ on key 'a'
     return;
   }
   gFastDdsBystanderMode = 1;
-  $FastDdsBridge::result.activeTopic = gFastDdsTopic;
-  $FastDdsBridge::result.recordJson = "";
-  $FastDdsBridge::result.status = "observing writer and type";
   write("[FastDdsBridge] Key 'a': observing topic=%s; records and flattened fields will be printed", gFastDdsTopic);
-}
-
-// Compare the compiled XML catalog with currently discovered DDS writers.
-on key 'w'
-{
-  byte emptyIp[1];
-  byte topicBytes[1024];
-  char topicName[1024];
-  long topicCount;
-  long topicIndex;
-  long writerCount;
-  long required;
-  long i;
-  long availableTopics;
-
-  topicCount = FastDdsTopicCount();
-  availableTopics = 0;
-  for (topicIndex = 0; topicIndex < topicCount; topicIndex++)
-  {
-    writerCount = FastDdsTopicWriterCount(topicIndex, 0, emptyIp);
-    if (writerCount <= 0)
-      continue;
-    required = FastDdsTopicName(topicIndex, elCount(topicBytes), topicBytes);
-    if (required <= 0 || required > elCount(topicBytes))
-    {
-      write("[FastDdsBridge] Topic index %d has %d writer(s), but its name exceeds the display buffer", topicIndex, writerCount);
-      continue;
-    }
-    for (i = 0; i < required; i++)
-      topicName[i] = topicBytes[i];
-    write("[FastDdsBridge] Available topic: %s writers=%d", topicName, writerCount);
-    availableTopics++;
-  }
-  write("[FastDdsBridge] Writer scan: %d of %d defined topics currently have writers", availableTopics, topicCount);
 }
 
 on timer gFastDdsPoll
@@ -206,60 +270,320 @@ on timer gFastDdsPoll
   long fieldIndex;
   long keySize;
   long valueSize;
+  long enumNameSize;
+  long topicSize;
   long recordIndex;
-  // Drain a bounded batch so multiple active readers do not accumulate a queue.
+  long displayEnable = 0;
+  
+  long monitorEnable = 0;
+  char monitorFullPathName[180];
+  long gMonitorPanelIndex = -1;
+  
+  // Drain a bounded batch so active topics cannot starve one another.
   for (recordIndex = 0; recordIndex < 32; recordIndex++)
   {
+    displayEnable = 0;
+    monitorEnable = 0;
     size = FastDdsNextRecord(elCount(gFastDdsRecordBytes), gFastDdsRecordBytes);
-    if (size == 0)
-      break;
-    if (size > 0)
+    if (size == 0) break;
+    if (size < 0 || size >= elCount(gFastDdsRecord))
     {
-      for (i = 0; i < size; i++)
-        gFastDdsRecord[i] = gFastDdsRecordBytes[i];
-      gFastDdsRecord[size] = 0;
-      gFastDdsRecordSequence++;
-      // Publish the record first; recordSequence is the consumer's update trigger.
-      $FastDdsBridge::result.recordJson = gFastDdsRecord;
-      $FastDdsBridge::result.recordSequence = gFastDdsRecordSequence;
-      write("[FastDdsBridge] Record received: sequence=%d bytes=%d", gFastDdsRecordSequence, size);
-      if (gFastDdsBystanderMode)
-      {
-        write("[FastDdsBridge] %s", gFastDdsRecord);
-        fieldCount = FastDdsJsonParse(size, gFastDdsRecordBytes);
-        if (fieldCount < 0)
-          write("[FastDdsBridge] JSON field parsing failed: result=%d", fieldCount);
-        for (fieldIndex = 0; fieldIndex < fieldCount; fieldIndex++)
-        {
-          keySize = FastDdsJsonKey(fieldIndex, elCount(gFastDdsFieldKeyBytes), gFastDdsFieldKeyBytes);
-          valueSize = FastDdsJsonValue(fieldIndex, elCount(gFastDdsFieldValueBytes), gFastDdsFieldValueBytes);
-          if (keySize <= 0 || keySize > elCount(gFastDdsFieldKeyBytes) ||
-              valueSize <= 0 || valueSize > elCount(gFastDdsFieldValueBytes))
-          {
-            write("[FastDdsBridge] Field %d exceeds map display buffer: key=%d value=%d", fieldIndex, keySize, valueSize);
-            continue;
-          }
-          for (i = 0; i < keySize; i++)
-            gFastDdsFieldKey[i] = gFastDdsFieldKeyBytes[i];
-          for (i = 0; i < valueSize; i++)
-            gFastDdsFieldValue[i] = gFastDdsFieldValueBytes[i];
-          write("[FastDdsBridge] %s = %s", gFastDdsFieldKey, gFastDdsFieldValue);
-        }
-      }
-    }
-    else
-    {
-      $FastDdsBridge::result.status = "DDS record exceeds CANoe bridge buffer";
       write("[FastDdsBridge] Record exceeds CANoe bridge buffer: capacity=%d result=%d", elCount(gFastDdsRecordBytes), size);
       FastDdsDiscardRecord();
+      continue;
     }
+    for (i = 0; i < size; i++)
+      gFastDdsRecord[i] = gFastDdsRecordBytes[i];
+    gFastDdsRecord[size] = 0;
+    gFastDdsRecordSequence++;
+    write("[FastDdsBridge] Record received: sequence=%d bytes=%d", gFastDdsRecordSequence, size);
+
+    write("[FastDdsBridge] %s", gFastDdsRecord);
+    $FastDdsBridge::result.recordJson = gFastDdsRecord;
+    $FastDdsBridge::result.recordSequence = gFastDdsRecordSequence;
+    fieldCount = FastDdsJsonParse(size, gFastDdsRecordBytes);
+    if (fieldCount < 0) {
+      write("[FastDdsBridge] JSON field parsing failed: result=%d", fieldCount);
+      continue;
+    }
+    topicSize = FastDdsJsonTopic(elCount(gFastDdsRecordTopicBytes), gFastDdsRecordTopicBytes);
+    if (topicSize <= 0 || topicSize > elCount(gFastDdsRecordTopicBytes)) 
+      continue;
+    for (i = 0; i < topicSize; i++) 
+      gFastDdsRecordTopic[i] = gFastDdsRecordTopicBytes[i];
+    if (strcmp(gVapiDdsPanelSelectedTopicName, gFastDdsRecordTopic) == 0 && fieldCount > 0) {
+      sysSetVariableLong(sysvar::VAPIDDS_Panel::HasReceivedSample, 1);
+      displayEnable = 1;
+    }
+    
+    if (strstr(gMonitoredTopicCombi, gFastDdsRecordTopic) != -1) {
+      monitorEnable = 1;
+    }
+    for (fieldIndex = 0; fieldIndex < fieldCount; fieldIndex++)
+    {
+      keySize = FastDdsJsonKey(fieldIndex, elCount(gFastDdsFieldKeyBytes), gFastDdsFieldKeyBytes);
+      valueSize = FastDdsJsonValue(fieldIndex, elCount(gFastDdsFieldValueBytes), gFastDdsFieldValueBytes);
+      if (keySize <= 0 || keySize > elCount(gFastDdsFieldKeyBytes) ||
+          valueSize <= 0 || valueSize > elCount(gFastDdsFieldValueBytes))
+      {
+        write("[FastDdsBridge] Field %d exceeds map display buffer: key=%d value=%d", fieldIndex, keySize, valueSize);
+        continue;
+      }
+      memcpy(gFastDdsFieldKey, gFastDdsFieldKeyBytes, keySize);
+      memcpy(gFastDdsFieldValue, gFastDdsFieldValueBytes, valueSize);
+      enumNameSize = FastDdsJsonEnumName(fieldIndex, elCount(gFastDdsEnumNameBytes), gFastDdsEnumNameBytes);
+      if (enumNameSize > 0 && enumNameSize <= elCount(gFastDdsEnumNameBytes)) {
+        memcpy(gFastDdsEnumName, gFastDdsEnumNameBytes, enumNameSize);
+        write("[FastDdsBridge] Enum %s::%s: name=%s value=%s",
+              gFastDdsRecordTopic, gFastDdsFieldKey, gFastDdsEnumName, gFastDdsFieldValue);
+      }
+      
+      // Displaying all data fields of a topic to the DDS_manual panel
+      if (displayEnable && fieldIndex < 5) {
+        snprintf(gMemberPath, elcount(gMemberPath), "RxFieldNames.name_%d", fieldIndex);
+        sysSetVariableString("VAPIDDS_Panel", gMemberPath, gFastDdsFieldKey);
+        snprintf(gMemberPath, elcount(gMemberPath), "RxFieldNames.value_%d", fieldIndex );
+        sysSetVariableString("VAPIDDS_Panel", gMemberPath, gFastDdsFieldValue);
+      }
+      
+      // Displaying only selected data field of selected topic to the DataMonitoring panel
+      if (monitorEnable) {
+        snprintf(monitorFullPathName, elcount(monitorFullPathName), "%s::%s", gFastDdsRecordTopic, gFastDdsFieldKey);
+        gMonitorPanelIndex = strstr(gMonitoredTopicCombi, monitorFullPathName);
+        if (gMonitorPanelIndex > -1) {
+          gMonitorPanelIndex /= __size_of(struct MonitorTopicMap);
+          snprintf(gMemberPath, elcount(gMemberPath), "Entry_%d.Value", gMonitorPanelIndex);
+          sysSetVariableString("DataMonitoring", gMemberPath, gFastDdsFieldValue);
+        } 
+      }
+    }
+
   }
   setTimer(gFastDdsPoll, 50);
 }
 
-on stopMeasurement
+/////////////////////////////////////////////////////
+// Vapi Panel implementation
+// Usage: Read DDS topic and parse related information without having to manually typing out their implementation
+////////////////////////////////////////////////////
+
+void VapiDds_ClearRxSearchResults()
 {
-  cancelTimer(gFastDdsPoll);
-  FastDdsStop();
-  write("[FastDdsBridge] Fast DDS stopped");
+  long i;
+  for (i=0; i<10; i++) {
+    snprintf(gMemberPath, elcount(gMemberPath), "RxSearchResults.name_%d", i);
+    sysSetVariableString("VAPIDDS_Panel", gMemberPath, "");
+  }
+}
+
+void VapiDds_ClearTxSearchResults()
+{
+  long i;
+  for (i=0; i<10; i++) {
+    snprintf(gMemberPath, elcount(gMemberPath), "TxSearchResults.name_%d", i);
+    sysSetVariableString("VAPIDDS_Panel", gMemberPath, "");
+  }
+}
+
+void VapiDds_RunRxSearch()
+{
+  long hitCount;
+  long topicId;
+  byte gVapiDdsRxSearchTextBytes[180];
+  long i;
+  byte gVapiDdsTopicNameBytes[180];
+  char gVapiDdsTopicName[180];
+  
+  long writerCount;
+  byte writerIpBytes[15];
+  char writerIp[15] = "10.42.31.4";
+  
+  for (i = 0; i < elcount(writerIp); i++)
+      writerIpBytes[i] = writerIp[i];
+  
+  sysGetVariableString(sysvar::VAPIDDS_Panel::SearchText, gVapiDdsRxSearchText, elcount(gVapiDdsRxSearchText));
+  VapiDds_ClearRxSearchResults();
+  gVapiDdsPanelResultCount = 0;
+  
+  // In-place conversion to upper
+  for (i = 0; i < elcount(gVapiDdsRxSearchText); i++){
+    if (gVapiDdsRxSearchText[i] >= 'a' && gVapiDdsRxSearchText[i] <= 'z') {
+      gVapiDdsRxSearchText[i] -= 0x20;
+    }
+  }
+  for (topicId = 0; topicId < gTopicCount; topicId++)
+  {
+    FastDdsTopicName(topicId, elcount(gVapiDdsTopicNameBytes), gVapiDdsTopicNameBytes);
+    for (i = 0; i < elcount(gVapiDdsTopicNameBytes); i++)
+      gVapiDdsTopicName[i] = gVapiDdsTopicNameBytes[i];
+    
+    if (strstr(gVapiDdsTopicName, gVapiDdsRxSearchText) >= 0){
+      writerCount = FastDdsTopicWriterCount(topicId, strlen(writerIp), writerIpBytes);
+      if (writerCount <= 0) {
+        write("[VAPIDDS][PANEL][SUBSCRIBE/ECU-TX] Topic %s matches but no writer from %s announced", gVapiDdsTopicName, writerIp);
+        continue;
+      }
+      snprintf(gMemberPath, elcount(gMemberPath), "RxSearchResults.name_%d", gVapiDdsPanelResultCount);
+      sysSetVariableString("VAPIDDS_Panel", gMemberPath, gVapiDdsTopicName);
+      gVapiDdsPanelResultCount++;
+    }
+  }
+  write("[VAPIDDS][PANEL][SUBSCRIBE/ECU-TX] Search keyword='%s', results=%d", gVapiDdsRxSearchText, gVapiDdsPanelResultCount);
+
+  if (gVapiDdsPanelResultCount == 0){
+    sysSetVariableString(sysvar::VAPIDDS_Panel::OperationStatus, "No matching Subscribe / ECU RX topics");
+    return;
+  }
+
+  sysSetVariableLong(sysvar::VAPIDDS_Panel::SelectedResultIndex, 0);
+  VapiDds_SelectResultFromPanel(0);
+}
+
+void VapiDds_SelectResultFromPanel(long resultIndex)
+{
+  char gVapiDdsTopicName[180];
+  if (resultIndex < 0 || resultIndex >= gVapiDdsPanelResultCount)
+  {
+    sysSetVariableString(sysvar::VAPIDDS_Panel::OperationStatus,
+                         "Select failed: result row is empty");
+    sysSetVariableString(sysvar::VAPIDDS_Panel::TxOperationStatus,
+                         "Select failed: result row is empty");
+    return;
+  }
+
+  snprintf(gMemberPath, elcount(gMemberPath), "RxSearchResults.name_%d", resultIndex);
+  sysGetVariableString("VAPIDDS_Panel", gMemberPath, gVapiDdsTopicName, elcount(gVapiDdsTopicName));
+  sysSetVariableString(sysvar::VAPIDDS_Panel::RxActiveTopicName, gVapiDdsTopicName);
+  strncpy(gVapiDdsPanelSelectedTopicName, gVapiDdsTopicName, elcount(gVapiDdsPanelSelectedTopicName));
+}
+
+on sysvar VAPIDDS_Panel::SearchCommand
+{
+  if (sysGetVariableLong(sysvar::VAPIDDS_Panel::SearchCommand) == 1)
+  {
+    write("[VAPIDDS][PANEL][RX] Search command received");
+    VapiDds_RunRxSearch();
+    sysSetVariableLong(sysvar::VAPIDDS_Panel::SearchCommand, 0);
+  }
+}
+
+on sysvar VAPIDDS_Panel::RxTopicSelectCommand
+{
+  long values[9];
+  long result;
+  long i;
+
+  result = sysGetVariableLongArray(sysvar::VAPIDDS_Panel::RxTopicSelectCommand,values,elcount(values));
+
+  if (result != 0) {
+    write("Array read failed: %d", result);
+    return;
+  }
+
+  for (i = 0; i < elcount(values); i++) {
+    if (values[i] == 1){
+      VapiDds_SelectResultFromPanel(i);
+      return;
+    }
+  }
+}
+
+on sysvar VAPIDDS_Panel::ConnectCommand
+{
+  if (sysGetVariableLong(sysvar::VAPIDDS_Panel::ConnectCommand) != 1)
+  {
+    return;
+  }
+  
+  sysGetVariableString(sysvar::VAPIDDS_Panel::RxActiveTopicName, gVapiDdsPanelSelectedTopicName, elcount(gVapiDdsPanelSelectedTopicName));
+
+  write("[VAPIDDS][PANEL][Subscribe] Subscribe to topic %s", gVapiDdsPanelSelectedTopicName);
+  
+  $FastDdsBridge::manualCommand.operation = FastDdsBridge::Operation::AddTopic;
+  $FastDdsBridge::manualCommand.topicName = gVapiDdsPanelSelectedTopicName;
+  $FastDdsBridge::manualCommand.requestSequence += 1;
+
+  sysSetVariableLong(sysvar::VAPIDDS_Panel::ConnectCommand, 0);
+}
+
+on sysvar VAPIDDS_Panel::DisconnectCommand
+{
+  long i;
+  if (sysGetVariableLong(sysvar::VAPIDDS_Panel::DisconnectCommand) != 1)
+  {
+    return;
+  }
+  sysGetVariableString(sysvar::VAPIDDS_Panel::RxActiveTopicName, gVapiDdsPanelSelectedTopicName, elcount(gVapiDdsPanelSelectedTopicName));
+  write("[VAPIDDS][PANEL][Subscribe] Unsubscribe to topic %s", gVapiDdsPanelSelectedTopicName);
+  
+  $FastDdsBridge::manualCommand.operation = FastDdsBridge::Operation::RemoveTopic;
+  $FastDdsBridge::manualCommand.topicName = gVapiDdsPanelSelectedTopicName;
+  $FastDdsBridge::manualCommand.requestSequence += 1;
+
+  sysSetVariableLong(sysvar::VAPIDDS_Panel::DisconnectCommand, 0);
+  for (i = 0; i < 4; i++) {
+    snprintf(gMemberPath, elcount(gMemberPath), "RxFieldNames.name_%d", i);
+    sysSetVariableString("VAPIDDS_Panel", gMemberPath, "");
+    snprintf(gMemberPath, elcount(gMemberPath), "RxFieldNames.value_%d", i );
+    sysSetVariableString("VAPIDDS_Panel", gMemberPath, "");
+  }
+  sysSetVariableLong(sysvar::VAPIDDS_Panel::HasReceivedSample, 0);
+}
+
+////////////////////////////////////
+// Vapi DDS Data Persistent Monitoring
+///////////////////////////////////
+on sysvar VAPIDDS_Panel::RxDataMonitorSelectCommand {
+  char gVapiDdsMonitorTopicName[180];
+  char gVapiDdsSelectTopicName[180];
+  char gVapiDdsSelectDataName[180];
+  char gVapiDdsSelectFullDataName[180];
+  long values[9];
+  long result;
+  long i;
+  long gMonitoredDataIndex;
+
+  result = sysGetVariableLongArray(sysvar::VAPIDDS_Panel::RxDataMonitorSelectCommand,values,elcount(values));
+
+  if (result != 0) {
+    write("Array read failed: %d", result);
+    return;
+  }
+  
+  // Get the data field, the user wants to monitor
+  for (i = 0; i < elcount(values); i++) {
+    if (values[i] == 1){
+      snprintf(gMemberPath, elcount(gMemberPath), "RxFieldNames.name_%d", i);
+      sysGetVariableString("VAPIDDS_Panel", gMemberPath, gVapiDdsSelectDataName, elcount(gVapiDdsSelectDataName));
+      sysGetVariableString(sysvar::VAPIDDS_Panel::RxActiveTopicName, gVapiDdsSelectTopicName, elcount(gVapiDdsSelectTopicName));
+      snprintf(gVapiDdsSelectFullDataName, elcount(gVapiDdsSelectFullDataName), "%s::%s", gVapiDdsSelectTopicName, gVapiDdsSelectDataName);
+      break;
+    }
+  }
+ 
+  // IF the data field is not monitored, create a new entry and append to the lookup string gMonitoredTopicCombi
+  if (gMonitorCount == -1 || strstr(gMonitoredTopicCombi, gVapiDdsSelectFullDataName) == -1) {
+    if (gMonitorCount + 1 >= elcount(gMonitorTopicMap)) {
+      write("[VAPIDDS][PANEL] Monitor list is full");
+      return;
+    }
+    gMonitorCount += 1;
+    gMonitorTopicMap[gMonitorCount].gDataIndex = 0x30 + gMonitorCount;
+    memcpy(gMonitorTopicMap[gMonitorCount].gDataName, gVapiDdsSelectFullDataName, strlen(gVapiDdsSelectFullDataName));
+    memcpy_off(gMonitoredTopicCombi, __size_of(struct MonitorTopicMap)*gMonitorCount, gMonitorTopicMap[gMonitorCount], 0, __size_of(struct MonitorTopicMap));
+    gMonitoredDataIndex = gMonitorCount;
+    snprintf(gMemberPath, elcount(gMemberPath), "Entry_%d.Topic", gMonitorCount);
+    sysSetVariableString("DataMonitoring", gMemberPath, gVapiDdsSelectFullDataName);
+  }
+}
+
+void FillArray(char arr[], long fillOffset, long fillLength, char fillChar){
+  long i;
+  long act_fillLength;
+  
+  act_fillLength = _min(fillLength, elcount(arr)-fillOffset);
+  if (act_fillLength < 0) return;
+  for (i = 0; i < act_fillLength; i++) {
+    arr[fillOffset+i] = fillChar;
+  } 
 }

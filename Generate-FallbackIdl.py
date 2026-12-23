@@ -78,6 +78,23 @@ def render_type(name, indexed):
     return "\n".join(lines)
 
 
+def flattened_fields(type_name, indexed, prefix="", visiting=()):
+    if type_name in visiting:
+        raise ValueError(f"Cyclic payload field: {type_name}")
+    _, node = indexed[type_name]
+    fields = []
+    for member in node.findall("member"):
+        path = f"{prefix}::{member.attrib['name']}" if prefix else member.attrib["name"]
+        nested = member.get("nonBasicTypeName") if member.get("type") == "nonBasic" else None
+        if (nested and indexed[nested][1].tag == "struct"
+                and "sequenceMaxLength" not in member.attrib
+                and "arrayDimensions" not in member.attrib):
+            fields.extend(flattened_fields(nested, indexed, path, (*visiting, type_name)))
+        else:
+            fields.append(path)
+    return fields
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("xml", type=Path)
@@ -128,6 +145,21 @@ def main():
         header.append(f'  {{"{topic_name}", "{type_name}", "{filename}", {member_count}}},')
     header.append("};")
     (args.output / "FallbackCatalog.h").write_text("\n".join(header) + "\n", encoding="utf-8", newline="\n")
+    field_header = ["// Generated from vAPI DDS XML; do not edit.", "#pragma once",
+                    "struct FallbackTopicFields { unsigned start; unsigned count; };",
+                    "constexpr FallbackTopicFields kFallbackTopicFields[] = {"]
+    all_fields = []
+    for line in manifest:
+        _, type_name, _ = line.split("\t")
+        fields = sorted(flattened_fields(type_name, indexed))
+        field_header.append(f"  {{{len(all_fields)}, {len(fields)}}},")
+        all_fields.extend(fields)
+    field_header.append("};")
+    field_header.append("constexpr const char* kFallbackFieldNames[] = {")
+    field_header.extend(f'  "{name}",' for name in all_fields)
+    field_header.append("};")
+    (args.output / "FallbackFieldCatalog.h").write_text(
+        "\n".join(field_header) + "\n", encoding="utf-8", newline="\n")
     print(f"Generated IDL for {len(manifest)} topics from {args.xml}")
 
 

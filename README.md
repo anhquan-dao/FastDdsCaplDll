@@ -22,13 +22,21 @@ the required UTF-8 buffer size **including** the terminating NUL. Pass a null
 output pointer or a zero capacity to query the size, then allocate and call
 again. A return value of zero means invalid handle, index, or key.
 
-Nested struct fields use `::`, and arrays use `[index]`. An enum has one
-display entry containing its name and numeric value; separate `::name` and
-`::value` entries are omitted. For example, the live power-state record produces
-`dal_msginfo::error_code = sdv_api_common::msginfo::None (0)`. `power_state` similarly displays
-`sdv_api_common::power_system::Driving (4)`. The bridge record's envelope
+Nested struct fields use `::`, and arrays use `[index]`. An enum keeps one
+field path: `FastDdsJsonMapValue` returns its numeric value, while
+`FastDdsJsonMapEnumName` returns its symbolic name for the same index (or zero
+for a non-enum). For example, `power_state` returns `4` and
+`sdv_api_common::power_system::Driving` separately. The CAPL adapter exposes
+the name as `FastDdsJsonEnumName`; the panel value and DataMonitoring value
+show the numeric value, and the Write window reports both. The bridge record's envelope
 (`topic`, `receive_time`, and `valid_data`) is excluded from the map; pass that
 information separately if needed.
+`FastDdsJsonMapTopic` and `FastDdsJsonMapReceiveTime` read those two string
+envelope fields from a parsed bridge record. They return the required UTF-8
+capacity including NUL, or zero when absent. The CAPL adapter exposes them
+after `FastDdsJsonParse` as `FastDdsJsonTopic` and `FastDdsJsonReceiveTime`.
+`receive_time` is the bridge computer's local reception time, not the DDS
+writer's source-clock timestamp.
 
 The core creates an external DDS participant on the selected domain, discovers
 the selected writer's XTypes `TypeObject` when available, builds a `DynamicType`, and receives
@@ -128,6 +136,16 @@ The CAPL DLL exposes the XML-defined catalog through `FastDdsTopicCount()`,
 `FastDdsTopicName(index, capacity, byteBuffer)`, and
 `FastDdsTopicType(index, capacity, byteBuffer)`. The current XML generates 882
 topics. This catalog changes only when the bridge is rebuilt with another XML.
+`FastDdsTopicFieldCount(topicIndex)` and
+`FastDdsTopicFieldName(topicIndex, fieldIndex, capacity, byteBuffer)` expose
+all flattened field paths for a defined topic in the same sorted order used
+by the received-record JSON map. They come from the XML at build time, so
+the CANoe panel can show field names before a sample arrives. Arrays are
+represented by their container path until a sample supplies element indices.
+The DLL does not limit retrieval to the panel's five visible rows: callers
+can request any field index from `0` to `FastDdsTopicFieldCount(topicIndex) - 1`.
+To retrieve a desired number, iterate up to the smaller of that number and
+the returned count. The caller chooses its own page or starting index.
 Use `FastDdsTopicWriterCount(topicIndex, ipLength, ipBytes)` to check whether a
 defined topic currently has a discovered writer. It returns the number of
 distinct writer GUIDs, `0` if none are announced, `-1` for an invalid catalog
@@ -170,7 +188,7 @@ standalone C ABI and CLI do not have this CAPL buffer limit.
 For a standalone Write-window check, press `a` while this CAPL node has keyboard
 focus. It adds `SDV_ENERGY_POWER_SYSTEM_BASE_POWERSYSTEMBASE_ACTUAL_POWER_STATE`
 and prints each JSON record followed by flattened `key = value` fields. Nested
-keys use `::`; enum fields show both their name and numeric value. This debug
+keys use `::`; enum fields report their symbolic name and numeric value separately. This debug
 path also updates `FastDdsBridge::result.activeTopic`, `recordJson`, and
 `recordSequence` so a connected distributed-object consumer can trace the same
 records. A subsequent vCDL command returns to the normal bridge path; use
