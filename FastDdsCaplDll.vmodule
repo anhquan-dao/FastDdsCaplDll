@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Module xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="CANoe_vmodule_1.1.xsd">
+  <Name>FastDdsCaplDll</Name>
+  <Version>1.0</Version>
+  <Application>CANoe</Application>
+  <ModuleType>CAPL-DLL</ModuleType>
+  <SupportedArchitecture arch="Windows-x64"/>
+  <LibraryPath arch="Windows-x64">./FastDdsCaplDll.dll</LibraryPath>
+</Module>

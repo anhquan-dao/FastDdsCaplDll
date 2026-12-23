@@ -1,0 +1,48 @@
+version 2.0;
+
+// Local CANoe bridge contract. These are NOT external DDS topics.
+// FastDdsBridgeCore is the external DDS participant; a CANoe adapter owns
+// these Abstract distributed objects and copies complete JSON records here.
+namespace FastDdsBridge
+{
+  enum Operation : int32
+  {
+    Unsubscribe = 0,
+    Subscribe = 1,
+    AcquireTestLease = 2,
+    ReleaseTestLease = 3
+  }
+
+  enum Source : int32
+  {
+    Manual = 0,
+    TestExecutive = 1
+  }
+
+  [Binding="Abstract"]
+  interface ICommand
+  {
+    provided data int32 requestSequence;
+    provided data Operation operation;
+    provided data string topicName;
+  }
+
+  // Separate command objects allow an automated client and a manual client
+  // to request a topic without overwriting each other's command fields.
+  ICommand testExecutiveCommand;
+  ICommand manualCommand;
+
+  [Binding="Abstract"]
+  interface IResult
+  {
+    provided data Source acceptedSource;
+    provided data int32 acceptedSequence;
+    provided data bool testLeaseHeld;
+    provided data string activeTopic;
+    provided data string status;
+    provided data int32 recordSequence;
+    provided data string recordJson;
+  }
+
+  IResult result;
+}
